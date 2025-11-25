@@ -1,0 +1,7 @@
+{
+  "name": "[Re.Digite] v2",
+  "description": "Um otimizador de textos e e-mails inteligente, capaz de ajustar tom, corrigir gramática e transcrever áudio.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
