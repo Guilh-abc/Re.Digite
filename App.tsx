@@ -1,3 +1,4 @@
+
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { ToneOption, HistoryItem, SmartAction, DiffChange, ConversionContext } from './types';
 import { 
@@ -8,21 +9,22 @@ import {
   compactText,
   transcribeImage,
   sanitizeText,
-  translateText, // Novo Import
-  simplifyTechnicalJargon // Novo Import
+  translateText, 
+  simplifyTechnicalJargon 
 } from './services/geminiService';
 import ToneSelector from './components/ToneSelector';
 import HistoryCard from './components/HistoryCard';
 import AudioRecorder from './components/AudioRecorder';
 import ContextSelector from './components/ContextSelector';
-import TranslationBar from './components/TranslationBar'; // Novo Import
+import TranslationBar from './components/TranslationBar'; 
+import ActionToolbar from './components/ActionToolbar'; // NOVO: Toolbar de Ações
 import { diffWords } from 'diff';
 import { 
   Loader2, Sparkles, History as HistoryIcon, Wand2, AlertCircle, 
-  Check, Copy, Columns, Split, X, Scale, 
+  Check, Columns, Split, X, Scale, 
   Info, Mail, Calendar, CheckSquare, ArrowRight, Shrink,
-  Image as ImageIcon, Volume2, Square, MessageCircle, Eraser, Quote,
-  BrainCircuit // Ícone para Jargon Buster
+  Image as ImageIcon, Volume2, Square, Eraser, Quote,
+  BrainCircuit, Cpu 
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -92,12 +94,14 @@ const App: React.FC = () => {
   const [showReference, setShowReference] = useState(false);
   const [referenceText, setReferenceText] = useState('');
 
+  // UI States
   const [showDiff, setShowDiff] = useState(false);
   const [viewMode, setViewMode] = useState<'inline' | 'split'>('inline');
   const [lastSubmittedInput, setLastSubmittedInput] = useState('');
   const [lastOperationType, setLastOperationType] = useState<'rewrite' | 'smart' | 'analyze' | 'compact' | 'linkedin' | 'translate' | 'jargon'>('rewrite');
-  const [isCopied, setIsCopied] = useState(false);
+  
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const [logoError, setLogoError] = useState(false); // Estado para fallback do Logo
 
   // Estado de Speech
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -336,13 +340,6 @@ const App: React.FC = () => {
     }
   };
 
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(output);
-    setIsCopied(true);
-    showToast("Copiado!", "success");
-    setTimeout(() => setIsCopied(false), 2000);
-  };
-
   // --- NOVO: Text-to-Speech ---
   const handleSpeak = () => {
     if (!output) return;
@@ -367,13 +364,6 @@ const App: React.FC = () => {
     window.speechSynthesis.speak(utterance);
   };
 
-  // --- NOVO: WhatsApp Click-to-Chat ---
-  const handleWhatsAppShare = () => {
-    if (!output) return;
-    const url = `https://wa.me/?text=${encodeURIComponent(output)}`;
-    window.open(url, '_blank');
-  };
-
   // --- Renderização Auxiliar ---
   const getActionIcon = (type: string) => {
     switch(type) {
@@ -395,11 +385,35 @@ const App: React.FC = () => {
     <div className="min-h-screen bg-[#0e0e10] text-gray-100 pb-20 font-sans selection:bg-brand-accent/30">
       <AnimatePresence>{toast && <Toast data={toast} onClose={() => setToast(null)} />}</AnimatePresence>
 
-      {/* Header Atualizado */}
+      {/* Header Atualizado com Design Premium */}
       <header className="bg-[#131416]/80 backdrop-blur-xl sticky top-0 z-50 border-b border-white/5 h-16 flex items-center justify-between px-4 md:px-6">
-        <div className="flex items-center gap-3">
-           <img src="logo.jpg" alt="Logo" className="w-8 h-8 rounded-lg shadow-lg shadow-[rgba(249,115,22,0.3)] object-cover" />
-           <h1 className="text-xl font-bold tracking-tight text-brand-accent">[Re.Digite]</h1>
+        <div className="flex items-center gap-3.5 group select-none cursor-pointer">
+           {/* Logo Container com Efeitos */}
+           <div className="relative w-10 h-10">
+              {/* Glow Effect Layer */}
+              <div className="absolute inset-0 bg-brand-accent/40 blur-lg rounded-full opacity-20 group-hover:opacity-60 transition-opacity duration-500" />
+
+              {/* Icon/Image Frame */}
+              <div className="relative w-full h-full rounded-xl bg-gradient-to-br from-[#1a1b1e] to-black border border-white/10 flex items-center justify-center shadow-lg transition-all duration-300 group-hover:scale-105 group-hover:shadow-[0_0_20px_rgba(249,115,22,0.3)] group-hover:border-brand-accent/40 overflow-hidden ring-1 ring-white/5 group-hover:ring-brand-accent/20">
+                 {!logoError ? (
+                   <img
+                     src="/logo.png"
+                     alt="Logo"
+                     className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition-opacity"
+                     onError={() => setLogoError(true)}
+                   />
+                 ) : (
+                   <Cpu size={20} className="text-brand-accent drop-shadow-[0_0_8px_rgba(249,115,22,0.8)]" />
+                 )}
+              </div>
+           </div>
+
+           {/* Título com Gradiente */}
+           <h1 className="text-xl font-bold tracking-tight">
+              <span className="text-transparent bg-clip-text bg-gradient-to-r from-brand-accent via-orange-300 to-gray-200 group-hover:to-white transition-all duration-300">
+                [Re.Digite]
+              </span>
+           </h1>
         </div>
       </header>
 
@@ -436,7 +450,7 @@ const App: React.FC = () => {
                   )}
                </AnimatePresence>
 
-               {/* Toolbar de Entrada */}
+               {/* Toolbar de Entrada - IMPORTANTE: RELATIVE PARA O AUDIO RECORDER OVERLAY */}
                <div className="flex justify-between mb-4 relative z-20">
                  <div className="flex items-center gap-3">
                    <label className="text-xs font-bold text-gray-500 uppercase flex items-center gap-2">Entrada</label>
@@ -677,25 +691,9 @@ const App: React.FC = () => {
                </div>
              )}
 
-             {/* Footer Output */}
-             <div className="px-4 py-3 bg-[#18191b] border-t border-white/5 flex justify-between items-center">
-                 <span className="text-[10px] text-gray-500 font-mono hidden sm:inline">{output.length} caracteres</span>
-                 
-                 <div className="flex items-center gap-3">
-                   {/* WhatsApp Button */}
-                   <button 
-                      onClick={handleWhatsAppShare} 
-                      disabled={!output}
-                      className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-bold uppercase transition-all bg-[#25D366]/10 text-[#25D366] hover:bg-[#25D366]/20 disabled:opacity-50 disabled:cursor-not-allowed"
-                   >
-                     <MessageCircle size={14}/> <span className="hidden sm:inline">WhatsApp</span>
-                   </button>
-
-                   <button onClick={handleCopy} disabled={!output} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all ${isCopied ? 'bg-green-500/10 text-green-400' : 'bg-white/5 text-gray-300 hover:bg-white/10'}`}>
-                     {isCopied ? <Check size={14}/> : <Copy size={14}/>} {isCopied ? 'Copiado' : 'Copiar'}
-                   </button>
-                 </div>
-             </div>
+             {/* Footer Output NOVO com ActionToolbar */}
+             <ActionToolbar text={output} disabled={!output} />
+             
            </div>
         </div>
       </main>

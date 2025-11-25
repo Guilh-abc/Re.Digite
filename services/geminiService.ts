@@ -97,6 +97,38 @@ const CONTEXT_PROMPTS: Record<ConversionContext, string> = {
 
 // --- HELPERS ---
 
+// Função de Retry com Backoff Exponencial
+const retryWithBackoff = async <T>(
+  operation: () => Promise<T>,
+  maxRetries: number = 3,
+  baseDelay: number = 2000
+): Promise<T> => {
+  let lastError: any;
+  
+  for (let i = 0; i < maxRetries; i++) {
+    try {
+      return await operation();
+    } catch (error: any) {
+      lastError = error;
+      const msg = error?.message || JSON.stringify(error);
+      const isQuota = error.status === 429 || error.code === 429 || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota");
+      const isServer = msg.includes("503") || msg.includes("unavailable") || msg.includes("Overloaded");
+      
+      // Se não for erro de cota ou servidor, lança direto
+      if (!isQuota && !isServer) throw error;
+      
+      // Se for a última tentativa, não espera
+      if (i === maxRetries - 1) break;
+
+      // Backoff exponencial: 2s, 4s, 8s... + jitter
+      const delay = baseDelay * Math.pow(2, i) + (Math.random() * 1000);
+      console.warn(`[GeminiService] Tentativa ${i + 1}/${maxRetries} falhou (Cota/Servidor). Retentando em ${Math.round(delay)}ms...`);
+      await new Promise(r => setTimeout(r, delay));
+    }
+  }
+  throw lastError;
+};
+
 const handleApiError = (error: any) => {
   console.error("Gemini API Error Details:", error);
   const msg = error?.message || JSON.stringify(error);
@@ -107,7 +139,7 @@ const handleApiError = (error: any) => {
     msg.includes("quota") ||
     msg.includes("RESOURCE_EXHAUSTED")
   ) {
-    throw new Error("⚠️ Cota de uso da API excedida (429). Por favor, aguarde alguns minutos.");
+    throw new Error("⚠️ Cota de uso da API excedida (429). Aguardando liberação de recursos...");
   }
   if (msg.includes("503") || msg.includes("unavailable")) {
     throw new Error("⚠️ O serviço está temporariamente indisponível. Tente novamente.");
@@ -144,14 +176,13 @@ export const rewriteTextStream = async (
   context: ConversionContext,
   tone: ToneOption,
   intensity: number,
-  referenceText: string | undefined, // NOVO: Referência de Estilo
+  referenceText: string | undefined,
   onChunk: (text: string) => void,
   signal?: AbortSignal
 ): Promise<string> => {
   try {
     const contextInstruction = CONTEXT_PROMPTS[context] || CONTEXT_PROMPTS[ConversionContext.GENERAL];
 
-    // Lógica para injetar o Reference Text se existir
     let styleInstruction = "";
     if (referenceText && referenceText.trim().length > 10) {
       styleInstruction = `
@@ -183,7 +214,8 @@ export const rewriteTextStream = async (
       SUA RESPOSTA (Apenas o texto final):
     `;
 
-    const result = await ai.models.generateContentStream({
+    // Wrapper de retry para a conexão inicial do stream
+    const result = await retryWithBackoff(() => ai.models.generateContentStream({
       model: MODELS.FAST,
       contents: [{ role: 'user', parts: [{ text: input }] }],
       config: {
@@ -191,7 +223,7 @@ export const rewriteTextStream = async (
         ...GENERATION_CONFIG.CREATIVE, 
         safetySettings: SAFETY_SETTINGS
       }
-    });
+    }));
 
     let fullText = '';
     for await (const chunk of result) {
@@ -233,16 +265,16 @@ export const sanitizeText = async (input: string): Promise<string> => {
       "${input}"
     `;
 
-    const result = await ai.models.generateContent({
+    const result = await retryWithBackoff(() => ai.models.generateContent({
       model: MODELS.FAST,
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
-        temperature: 0.1, // Temperatura baixa para garantir fidelidade ao conteúdo
+        temperature: 0.1,
         safetySettings: SAFETY_SETTINGS
       }
-    });
+    }));
 
-    return result.text || input; // Retorna o input se falhar
+    return result.text || input;
   } catch (error) {
     handleApiError(error);
     return input;
@@ -272,14 +304,14 @@ export const translateText = async (
       "${text}"
     `;
 
-    const result = await ai.models.generateContent({
+    const result = await retryWithBackoff(() => ai.models.generateContent({
       model: MODELS.FAST,
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
         temperature: 0.3,
         safetySettings: SAFETY_SETTINGS
       }
-    });
+    }));
 
     return { text: result.text || "Erro na tradução." };
   } catch (error) {
@@ -311,14 +343,14 @@ export const simplifyTechnicalJargon = async (text: string): Promise<ConversionR
       "${text}"
     `;
 
-    const result = await ai.models.generateContent({
-      model: MODELS.SMART, // Usa o modelo Smart para melhor capacidade de analogia
+    const result = await retryWithBackoff(() => ai.models.generateContent({
+      model: MODELS.SMART,
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
         temperature: 0.4,
         safetySettings: SAFETY_SETTINGS
       }
-    });
+    }));
 
     return { text: result.text || "Erro na simplificação." };
   } catch (error) {
@@ -337,7 +369,7 @@ export const suggestNextActions = async (text: string): Promise<SmartAction[]> =
       Texto: "${text.substring(0, 2000)}..." 
     `;
 
-    const result = await ai.models.generateContent({
+    const result = await retryWithBackoff(() => ai.models.generateContent({
       model: MODELS.FAST,
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
@@ -346,13 +378,14 @@ export const suggestNextActions = async (text: string): Promise<SmartAction[]> =
         ...GENERATION_CONFIG.DETERMINISTIC,
         safetySettings: SAFETY_SETTINGS
       }
-    });
+    }));
 
     const responseText = result.text;
     if (!responseText) return [];
     return JSON.parse(responseText) as SmartAction[];
   } catch (e) {
-    console.error("Erro ao gerar ações:", e);
+    // Apenas loga erro de ações automáticas para não bloquear UX, mas o retry já tentou resolver
+    console.error("Erro ao gerar ações (Silencioso):", e);
     return [];
   }
 };
@@ -362,7 +395,7 @@ export const suggestNextActions = async (text: string): Promise<SmartAction[]> =
  */
 export const smartOptimize = async (input: string): Promise<ConversionResult> => {
   try {
-    const result = await ai.models.generateContent({
+    const result = await retryWithBackoff(() => ai.models.generateContent({
       model: MODELS.FAST,
       contents: [{ role: 'user', parts: [{ text: `
         Atue como um editor profissional. Otimize o texto a seguir para clareza e correção, mantendo o tom profissional.
@@ -373,7 +406,7 @@ export const smartOptimize = async (input: string): Promise<ConversionResult> =>
         temperature: 0.4, 
         safetySettings: SAFETY_SETTINGS
       }
-    });
+    }));
     return { text: result.text || "Erro na otimização." };
   } catch (error) {
     handleApiError(error);
@@ -386,7 +419,7 @@ export const smartOptimize = async (input: string): Promise<ConversionResult> =>
  */
 export const compactText = async (input: string): Promise<ConversionResult> => {
   try {
-    const result = await ai.models.generateContent({
+    const result = await retryWithBackoff(() => ai.models.generateContent({
       model: MODELS.FAST,
       contents: [{ role: 'user', parts: [{ text: `
         Resuma este texto em tópicos curtos ou um parágrafo.
@@ -397,7 +430,7 @@ export const compactText = async (input: string): Promise<ConversionResult> => {
         ...GENERATION_CONFIG.DETERMINISTIC,
         safetySettings: SAFETY_SETTINGS
       }
-    });
+    }));
     return { text: result.text || "Erro na compactação." };
   } catch (error) {
     handleApiError(error);
@@ -410,7 +443,7 @@ export const compactText = async (input: string): Promise<ConversionResult> => {
  */
 export const analyzeText = async (input: string): Promise<ConversionResult> => {
   try {
-    const result = await ai.models.generateContent({
+    const result = await retryWithBackoff(() => ai.models.generateContent({
       model: MODELS.SMART,
       contents: [{ role: 'user', parts: [{ text: `
         Faça uma análise crítica detalhada deste texto. Identifique: 1. Pontos Fortes, 2. Pontos Fracos/Riscos, 3. Sugestões de Melhoria.
@@ -421,7 +454,7 @@ export const analyzeText = async (input: string): Promise<ConversionResult> => {
         temperature: 0.3,
         safetySettings: SAFETY_SETTINGS
       }
-    });
+    }));
     return { text: result.text || "Erro na análise." };
   } catch (error) {
     handleApiError(error);
@@ -434,7 +467,7 @@ export const analyzeText = async (input: string): Promise<ConversionResult> => {
  */
 export const transcribeAudio = async (audioBase64: string, mimeType: string): Promise<string> => {
   try {
-    const result = await ai.models.generateContent({
+    const result = await retryWithBackoff(() => ai.models.generateContent({
       model: MODELS.FAST,
       contents: [
         {
@@ -449,7 +482,7 @@ export const transcribeAudio = async (audioBase64: string, mimeType: string): Pr
         temperature: 0.1, 
         safetySettings: SAFETY_SETTINGS
       }
-    });
+    }));
     return result.text || "";
   } catch (error) {
     handleApiError(error);
@@ -463,7 +496,7 @@ export const transcribeAudio = async (audioBase64: string, mimeType: string): Pr
 export const transcribeImage = async (file: File): Promise<string> => {
   try {
     const imagePart = await fileToGenerativePart(file);
-    const result = await ai.models.generateContent({
+    const result = await retryWithBackoff(() => ai.models.generateContent({
       model: MODELS.FAST,
       contents: [
         {
@@ -478,7 +511,7 @@ export const transcribeImage = async (file: File): Promise<string> => {
         ...GENERATION_CONFIG.DETERMINISTIC,
         safetySettings: SAFETY_SETTINGS
       }
-    });
+    }));
     return result.text || "";
   } catch (error) {
     handleApiError(error);
